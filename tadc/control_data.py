@@ -5,14 +5,20 @@ import logging
 import numpy as np
 import pandas as pd
 import requests
+import time
 logger = logging.getLogger(__name__)
 
 
 from . import tides as tf
 
 
-def Get_Monthly_Means(Control_Station_ID, Begin_Month, Begin_Year, End_Month, End_Year, Conversion):
-    #This function retrieves the control station's monthly means using CO-OPS data api 
+def Get_Monthly_Means(Control_Station_ID, Begin_Month, Begin_Year, End_Month, End_Year, Time_Zone, Conversion):
+    #This function retrieves the control station's monthly means using CO-OPS data api
+    if Time_Zone == 'GMT':
+        tz = 'gmt'
+    else:
+        tz = 'lst_ldt'  # Assume that if data was passed in non-GMT, it is in local time, and the control station is in the same time zone
+        
     end_days = tf.Last_Day_In_Month(int(End_Year),int(End_Month))
     begin_m_str = f"{int(Begin_Month):02d}"
     end_m_str = f"{int(End_Month):02d}"
@@ -23,10 +29,18 @@ def Get_Monthly_Means(Control_Station_ID, Begin_Month, Begin_Year, End_Month, En
 
     url = ("https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?"
         f"begin_date={begin_date}&end_date={end_date}&station={Control_Station_ID}"
-        "&product=monthly_mean&datum=STND&units=metric&time_zone=gmt&application=TADC&format=json")
-    r = requests.get(url)
-    r.raise_for_status()
-    res_json = r.json()
+        f"&product=monthly_mean&datum=STND&units=metric&time_zone={tz}&application=TADC&format=json")
+    for attempt in range(5):
+        try:
+            r = requests.get(url)
+            r.raise_for_status()
+            res_json = r.json()
+            break
+        except requests.exceptions.RequestException as e:
+            if attempt == 4:
+                raise RuntimeError('Control data download from CO-OPS API failed, please wait a few minutes and try again.')
+            else:
+                time.sleep(2)
 
     if 'data' not in res_json:
         raise RuntimeError('Control station monthly means data are not available. Please select a different control station.')
@@ -42,12 +56,12 @@ def Get_Monthly_Means(Control_Station_ID, Begin_Month, Begin_Year, End_Month, En
     return MM_lists
 
 
-def Get_High_Lows(Control_Station_ID, Start_DT, End_DT, gmt_offset, Conversion):
+def Get_High_Lows(Control_Station_ID, Start_DT, End_DT, Time_Zone, Conversion):
     #This function retrieves control station high and low tides using CO-OPS data api
-
-    #if subordinate (short-term) station time is not in gmt, get time offset
-    Start_DT += timedelta(hours=gmt_offset)
-    End_DT += timedelta(hours=gmt_offset)
+    if Time_Zone == 'GMT':
+        tz = 'gmt'
+    else:
+        tz = 'lst_ldt'  # Assume that if data was passed in non-GMT, it is in local time, and the control station is in the same time zone
 
     if End_DT - Start_DT > timedelta(days=365):
         chunks = pd.date_range(Start_DT, End_DT, periods=int(np.ceil((End_DT - Start_DT).days/365))+1)
@@ -64,29 +78,52 @@ def Get_High_Lows(Control_Station_ID, Start_DT, End_DT, gmt_offset, Conversion):
 
         url1 = 'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?'
         url2 = 'begin_date=' + start_datestr + '&end_date=' + end_datestr + '&station=' + str(Control_Station_ID)
-        url3 = '&product=High_low&datum=stnd&units=metric&time_zone=gmt&application=TADC&format=json'    
-        r = requests.get(url1 + url2 + url3)
-        if 'data' in r.json():
-            hl_chunks.append(pd.DataFrame(r.json()['data']))
-        else:
-            fill_t = pd.date_range(start_dt,end_dt,freq='6h')
-            fill = pd.DataFrame({'t':fill_t,'v':np.nan,'ty':'unknown','f':'unknown'})
-            hl_chunks.append(fill)
+        url3 = '&product=High_low&datum=stnd&units=metric&time_zone='+tz+'&application=TADC&format=json'
+        for attempt in range(5):
+            try:
+                r = requests.get(url1 + url2 + url3)
+                r.raise_for_status()
+                if 'data' in r.json():
+                    hl_chunks.append(pd.DataFrame(r.json()['data']))
+                else:
+                    fill_t = pd.date_range(start_dt,end_dt,freq='6h')
+                    fill = pd.DataFrame({'t':fill_t,'v':np.nan,'ty':'unknown','f':'unknown'})
+                    hl_chunks.append(fill)
+                break
+            except requests.exceptions.RequestException as e:
+                if attempt == 4:
+                    raise RuntimeError('Control data download from CO-OPS API failed, please wait a few minutes and try again.')
+                else:
+                    time.sleep(2)            
+
     HL = pd.concat(hl_chunks,ignore_index=True)
-    HL['t'] = pd.to_datetime(HL['t']) - timedelta(hours=gmt_offset)
+    HL['t'] = pd.to_datetime(HL['t'])
     HL['v']  = HL['v'].astype(float) * Conversion
     HL['ty'] = [HL['ty'].iloc[i].replace(' ','') for i in range(len(HL))]
     HL_lists = [HL[['t','v','ty']].iloc[i].values.tolist() for i in range(len(HL))]  # Convert to the list of lists format needed by run.py #
+    vals = [str(HL_lists[i][1]) for i in range(len(HL_lists))]
+    if len(set(vals)) == 1:
+        raise RuntimeError('Control station high/low data are not available. Please select a different control station.')        
     return HL_lists
 
 
-def Get_Accepted_Datums(Station_ID, epoch_start_year, gmt_offset, Conversion):
+def Get_Accepted_Datums(Station_ID, epoch_start_year, Conversion):
+    #This function retrieves the accepted control station datums using CO-OPS metadata api      
     five_yr_modified_stns = [9455760,9454240,9452210,9452400,9457292,9455500,9453220,8761724]
-    #This function retrieves the accepted control station datums using CO-OPS metadata api
+    
     if epoch_start_year == 1983:
         url = 'https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/' + str(Station_ID) + '/datums.json?units=metric'
-        r = requests.get(url)
-        datums = pd.DataFrame(r.json()['datums'])
+        for attempt in range(5):
+            try:
+                r = requests.get(url)
+                r.raise_for_status()
+                datums = pd.DataFrame(r.json()['datums'])
+                break
+            except requests.exceptions.RequestException as e:
+                if attempt == 4:
+                    raise RuntimeError('Control data download from CO-OPS API failed, please wait a few minutes and try again.')
+                else:
+                    time.sleep(2) 
         SD = []
         for datum in ['MHHW','MHW','DTL','MTL','MSL','MLW','MLLW','GT','MN','DHQ','DLQ','NAVD88','LWI','HWI']:
             try:
@@ -148,9 +185,18 @@ def Get_Accepted_Datums(Station_ID, epoch_start_year, gmt_offset, Conversion):
 def Get_SubMethod(Station_ID):
     #This function checks if the control station is a West coast/Pacific or  East Coast/Gulf Coast/Caribbean Island station
     #for choosing datum computation method
-    url = 'https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/' + str(Station_ID) + '.json?units=metric'
-    r = requests.get(url)
-    lon = r.json()['stations'][0]['lng']
+    for attempt in range(5):
+        try:
+            url = 'https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/' + str(Station_ID) + '.json?units=metric'
+            r = requests.get(url)
+            r.raise_for_status()
+            lon = r.json()['stations'][0]['lng']
+            break
+        except requests.exceptions.RequestException as e:
+            if attempt == 4:
+                raise RuntimeError('Control data download from CO-OPS API failed, please wait a few minutes and try again.')
+            else:
+                time.sleep(2) 
     if lon < -100:
         return('Standard')
     else:
@@ -158,9 +204,18 @@ def Get_SubMethod(Station_ID):
 
 
 def Get_Station_Name(Station_ID):
-    url = 'https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/' + str(Station_ID) + '.json?units=english'
-    r = requests.get(url)
-    return r.json()['stations'][0]['name'] + ', ' + r.json()['stations'][0]['state']
+    for attempt in range(5):
+        try:
+            url = 'https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/' + str(Station_ID) + '.json?units=english'
+            r = requests.get(url)
+            name = r.json()['stations'][0]['name'] + ', ' + r.json()['stations'][0]['state']
+            break
+        except:
+            if attempt == 4:
+                raise RuntimeError('Control data download from CO-OPS API failed, please wait a few minutes and try again.')
+            else:
+                time.sleep(2)             
+    return name
 
 
 

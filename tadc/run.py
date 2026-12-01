@@ -12,7 +12,6 @@ import argparse
 import configparser
 from datetime import datetime, date, time, timedelta
 from dateutil.parser import parse
-from dateutil.relativedelta import relativedelta
 import logging
 import matplotlib
 import matplotlib.dates as mdates
@@ -128,7 +127,7 @@ def SDC_Print(PLines, OutFile):
     return OutFile
 
 
-def check_required_inputs(fname, data, Control_Station_ID, epoch_start_year):
+def check_required_inputs(fname, data, Control_Station_ID, epoch_start_year, Time_Zone):
     if fname is None and data is None:
         raise ValueError('Either `fname` or `data` must be specified.')
     elif fname is not None and data is not None:
@@ -142,6 +141,8 @@ def check_required_inputs(fname, data, Control_Station_ID, epoch_start_year):
                 raise ValueError('Input arg `data` must be a two-column pandas DataFrame.')
     if Control_Station_ID is None and epoch_start_year != 1983:
         raise ValueError('Setting epoch_start_year without specifying Control_Station_ID has no effect.')
+    if Time_Zone not in ['GMT','EST/EDT','CST/CDT','MST/MDT','PST/PDT','AKST/AKDT','HST','SST','ChST']:
+        raise ValueError('User input timezone not recognized. Timezone must be one of the following: GMT, EST/EDT, CST/CDT, MST/MDT, PST/PDT, AKST/AKDT, HST, SST, ChST')
 
 
 class Out:
@@ -240,7 +241,7 @@ def run(*, fname=None, data=None, resample_minutes=None, Pick_Method='PolyFit', 
         raise RuntimeError('Input units of ' + Units + ' not defined.')
 
     # Run the QA/QC to ensure input data is ok and then initiate the data #
-    check_required_inputs(fname,data,Control_Station_ID,epoch_start_year)
+    check_required_inputs(fname,data,Control_Station_ID,epoch_start_year,Time_Zone)
     if fname is not None:
         end_of_path = fname.rfind('/')
         if end_of_path > -1:
@@ -248,26 +249,19 @@ def run(*, fname=None, data=None, resample_minutes=None, Pick_Method='PolyFit', 
         else:
             path = ''
         OutFile = SDC_Print(['Using ', fname[end_of_path+1:]], OutFile)
-        ts_qa = qa.run(pd.read_csv(fname), resample_minutes, CFactor)
+        ts_qa = qa.run(pd.read_csv(fname), resample_minutes, CFactor, Time_Zone, Control_Station_ID, Method_Option)
         qc.run(ts_qa, Control_Station_ID, Subordinate_Lat, Subordinate_Lon)
         fname_for_out = fname[end_of_path+1:]
     else:
         OutFile = SDC_Print(['Using user input timeseries'], OutFile)
-        ts_qa = qa.run(data, resample_minutes, CFactor)
+        ts_qa = qa.run(data, resample_minutes, CFactor, Time_Zone, Control_Station_ID, Method_Option)
         qc.run(ts_qa, Control_Station_ID, Subordinate_Lat, Subordinate_Lon)
         fname_for_out = 'user-input data'
         
-    #Get time offset if subordinate is not gmt
     OutFile = SDC_Print(['Time Zone = ' + Time_Zone], OutFile)
-    m = re.search(r'(\d+)$', Time_Zone)
-    if m:
-        gmt_offset = int(m.group(1))
-    else:
-        gmt_offset = 0
 
     #Get Date-Times and Water Levels from csv file using Pandas
     data = ts_qa
-    data[data.columns[0]] = pd.to_datetime(data[data.columns[0]])
     MissingPoints = len(data[data.columns[1]][data[data.columns[1]].isna()])
     data = data.fillna(value=-99999.99)
     with warnings.catch_warnings():
@@ -276,15 +270,6 @@ def run(*, fname=None, data=None, resample_minutes=None, Pick_Method='PolyFit', 
     y = np.array(data[data.columns[1]])
 
     OutFile = SDC_Print([len(x), ' data points loaded.'], OutFile)
-
-    # If a control station is being used, ensure calculation is done only up to
-    # two months prior to the current month due to delays in releasing verified data.
-    if Control_Station_ID is not None:
-        cutoff = (datetime.now() - relativedelta(months=1)).replace(day=1,hour=0,minute=0,second=0,microsecond=0) - relativedelta(seconds=1)
-        if x[-1].replace(tzinfo=None) > cutoff:
-            y = y[pd.Series(x).dt.tz_localize(None) < cutoff]
-            x = x[pd.Series(x).dt.tz_localize(None) < cutoff]
-            logger.warning('WARNING: Verified control station data are not yet available through the end of the user-input timeseries. Only using data through '+cutoff.strftime('%b %d %Y')+'.')
 
     #Determine interval and check for consistency
     Interval = x[1] - x[0]
@@ -645,7 +630,7 @@ def run(*, fname=None, data=None, resample_minutes=None, Pick_Method='PolyFit', 
 
     if Calc_Method == 'MMSC' or Calc_Method == 'TBYT':
     #Get Accepted Datums for Control Station
-        Control_Acc_Datums = cd.Get_Accepted_Datums(Control_Station_ID, epoch_start_year, gmt_offset, CFactor)
+        Control_Acc_Datums = cd.Get_Accepted_Datums(Control_Station_ID, epoch_start_year, CFactor)
         if (Control_Acc_Datums[0] == None or Control_Acc_Datums[1] == None or 
            Control_Acc_Datums[5] == None or Control_Acc_Datums[6] == None):
             OutFile = SDC_Print(['***Error*** Problem retrieving Accepted Datums for station ', Control_Station_ID], OutFile)
@@ -802,7 +787,7 @@ def run(*, fname=None, data=None, resample_minutes=None, Pick_Method='PolyFit', 
         OutFile = SDC_Print([' '], OutFile)
 
         #Get Means for Control Station
-        MM_Control = cd.Get_Monthly_Means(Control_Station_ID, start_month, start_year, end_month, end_year, CFactor)
+        MM_Control = cd.Get_Monthly_Means(Control_Station_ID, start_month, start_year, end_month, end_year, Time_Zone, CFactor)
         if len(MM_Control) == 0:
             OutFile = SDC_Print(['***Error*** No Monthly Means Returned for Control station: ' , control_name, '(' , Control_Station_ID , ')'], OutFile)
             OutFile = SDC_Print(['Can not continue.'], OutFile)
@@ -1101,7 +1086,7 @@ def run(*, fname=None, data=None, resample_minutes=None, Pick_Method='PolyFit', 
         OutFile = SDC_Print(['Calculating Datums by TBYT:'], OutFile)
 
         #Get the Control Station Tides
-        HL_Control = cd.Get_High_Lows(Control_Station_ID, x[0], x[len(x)-1], gmt_offset, CFactor)
+        HL_Control = cd.Get_High_Lows(Control_Station_ID, x[0], x[len(x)-1], Time_Zone, CFactor)
         if len(HL_Control) == 0:
             OutFile = SDC_Print(['***Error*** No tides for control station: ', Control_Station_ID], OutFile)
             OutFile = SDC_Print(['Can not continue.'], OutFile)

@@ -20,12 +20,6 @@ class Tests:
         else:
             self.ts = self.ts.rename(columns={self.ts.columns[0]:'time',self.ts.columns[1]:'val'})
 
-    def check_date_format(self):
-        try:
-            self.ts['time'] = pd.to_datetime(self.ts['time'])
-        except ValueError:
-            raise ValueError("Timestamps could not be interpreted.")
-
     def check_control_station_distance(self):
         if self.control_station_id != None:
             if self.subordinate_lat is not None and self.subordinate_lon is not None:
@@ -53,5 +47,4 @@ class Tests:
 def run(ts, control_station_id, subordinate_lat, subordinate_lon):
     tests = Tests(ts, control_station_id, subordinate_lat, subordinate_lon)
     tests.check_csv_format()
-    tests.check_date_format()
     tests.check_control_station_distance()
