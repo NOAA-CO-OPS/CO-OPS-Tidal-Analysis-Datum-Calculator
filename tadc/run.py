@@ -630,7 +630,7 @@ def run(*, fname=None, data=None, resample_minutes=None, Pick_Method='PolyFit', 
 
     if Calc_Method == 'MMSC' or Calc_Method == 'TBYT':
     #Get Accepted Datums for Control Station
-        Control_Acc_Datums = cd.Get_Accepted_Datums(Control_Station_ID, epoch_start_year, CFactor)
+        Control_Acc_Datums = cd.Get_Accepted_Datums(Control_Station_ID, epoch_start_year, Time_Zone, CFactor)
         if (Control_Acc_Datums[0] == None or Control_Acc_Datums[1] == None or 
            Control_Acc_Datums[5] == None or Control_Acc_Datums[6] == None):
             OutFile = SDC_Print(['***Error*** Problem retrieving Accepted Datums for station ', Control_Station_ID], OutFile)

@@ -89,11 +89,11 @@ class Assurances:
         if len(time_diffs_all.unique().dropna()) > 1:
             if self.resample_minutes is None:
                 interval_want = interval_mean
-                logger.warning('WARNING: Input timeseries has uneven temporal spacing. Re-interpolating to a spacing of ' + str(round(interval_want.seconds/60, 2)) + ' minutes per sample.')
+                logger.warning('WARNING: Input timeseries has uneven temporal spacing, which may be related to data gaps. Re-interpolating to a spacing of ' + str(round(interval_want.seconds/60, 2)) + ' minutes per sample and filling gaps of less than 3 hours.')
 
             else:
                 interval_want = pd.Timedelta(minutes = self.resample_minutes)
-                logger.warning('WARNING: Input timeseries has uneven temporal spacing. Re-interpolating to a spacing of ' + str(round(interval_want.seconds/60, 2)) + ' minutes per sample.')
+                logger.warning('WARNING: Input timeseries has uneven temporal spacing, which may be related to data gaps. Re-interpolating to a spacing of ' + str(round(interval_want.seconds/60, 2)) + ' minutes per sample and filling gaps of less than 3 hours.')
             self.ts = resamp(ts, interval_want, interval_mean)
         else:
             if self.resample_minutes is not None:
@@ -102,17 +102,7 @@ class Assurances:
                 self.ts = resamp(ts, interval_want, interval_mean)
             else:
                 self.ts = ts
-                
-    def assure_flatlines_are_gaps(self):
-        is_flatline = self.ts['val'].diff().abs() < 0.001 * self.conversion_fac
-        consecutive_groups = is_flatline.ne(is_flatline.shift()).cumsum()
-        group_sizes = consecutive_groups.groupby(consecutive_groups).transform('size')
-        is_long_flatline = is_flatline & (group_sizes > 1)
-        is_end_of_run = is_long_flatline & is_long_flatline.ne(is_long_flatline.shift(-1))
-        is_long_flatline_final = is_long_flatline & ~is_end_of_run
-        if is_long_flatline_final.sum() > 0:
-            self.ts.loc[is_long_flatline_final,'val'] = np.nan
-            logger.warning('WARNING: Flatlines detected. Treating flatlines as missing data.')
+
 
     def assure_recent_control_data_is_available(self):
         # If a control station is being used and user-input data extends into the current month, check if verified data at the selected control station for the previous month are available yet or not.
@@ -137,6 +127,5 @@ def run(ts, resample_minutes, conversion_fac, time_zone, control_station_id, met
     assurances.assure_no_unreadable_values()
     assurances.assure_timezone_and_dates_are_parsed()
     assurances.assure_even_temporal_spacing()
-    assurances.assure_flatlines_are_gaps()
     assurances.assure_recent_control_data_is_available()
     return assurances.ts

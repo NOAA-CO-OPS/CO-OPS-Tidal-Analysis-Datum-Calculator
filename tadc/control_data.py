@@ -46,6 +46,10 @@ def Get_Monthly_Means(Control_Station_ID, Begin_Month, Begin_Year, End_Month, En
         raise RuntimeError('Control station monthly means data are not available. Please select a different control station.')
     
     MM = pd.DataFrame(r.json()['data'])
+    mos_subordinate = pd.date_range(begin_date,end_date,freq='MS').to_pydatetime()
+    mos_control = np.array([datetime(int(MM.iloc[i]['year']),int(MM.iloc[i]['month']),1) for i in range(len(MM))])
+    if len(mos_control) != len(mos_subordinate):
+        MM = MM[[mos_control[i] in mos_subordinate for i in range(len(mos_control))]].reset_index(drop=True)
     datum_cols = ['highest', 'MHHW', 'MHW', 'MSL', 'MLW', 'MLLW', 'lowest']
     for c in datum_cols:
         if c in MM.columns:
@@ -107,7 +111,7 @@ def Get_High_Lows(Control_Station_ID, Start_DT, End_DT, Time_Zone, Conversion):
     return HL_lists
 
 
-def Get_Accepted_Datums(Station_ID, epoch_start_year, Conversion):
+def Get_Accepted_Datums(Station_ID, epoch_start_year, Time_Zone, Conversion):
     #This function retrieves the accepted control station datums using CO-OPS metadata api      
     five_yr_modified_stns = [9455760,9454240,9452210,9452400,9457292,9455500,9453220,8761724]
     
@@ -153,6 +157,7 @@ def Get_Accepted_Datums(Station_ID, epoch_start_year, Conversion):
                                epoch_start_year,
                                12,
                                epoch_start_year + 18,
+                               Time_Zone,
                                Conversion)
         MM = pd.DataFrame(mm,columns=['highest','MHHW','MHW','MSL','MLW','MLLW','lowest'])
         if len(MM) >= 120 and int(Station_ID) not in five_yr_modified_stns:
